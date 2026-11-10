@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react'
 import { supabase } from '../../lib/supabase'
-import { Plus, CreditCard as Edit2, Trash2, BookOpen, Search, HelpCircle, CheckCircle, X, Eye, FileText, Upload, Sparkles, Edit, ChevronDown, ChevronRight, ExternalLink, Calendar } from 'lucide-react'
+import { Plus, CreditCard as Edit2, Trash2, BookOpen, Search, HelpCircle, CheckCircle, X, Eye, FileText, FileSpreadsheet, Upload, Sparkles, Edit, ChevronDown, ChevronRight, ExternalLink, Calendar } from 'lucide-react'
 import toast from 'react-hot-toast'
 import { useForm, useFieldArray } from 'react-hook-form'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../../contexts/AuthContext'
 import AIQuestionGenerator from './AIQuestionGenerator'
 import { GeneratedQuestion } from '../../lib/aiService'
+import { exportEvaluationsToPdf, exportEvaluationsToExcel, ExportableEvaluation } from '../../lib/evaluationExporter'
 import { format } from 'date-fns'
 import { es } from 'date-fns/locale'
 
@@ -65,6 +66,7 @@ export default function EvaluationsManagement() {
   const [viewingQuestions, setViewingQuestions] = useState<Evaluation | null>(null)
   const [creationMode, setCreationMode] = useState<CreationMode>('manual')
   const [showAIGenerator, setShowAIGenerator] = useState(false)
+  const [isExporting, setIsExporting] = useState(false)
 
   const {
     register,
@@ -418,6 +420,54 @@ export default function EvaluationsManagement() {
     })
   }
 
+  const handleExport = async (targets: Evaluation[], format: 'pdf' | 'excel', baseName: string) => {
+    if (targets.length === 0) return
+
+    const toastId = 'evaluation-export'
+    try {
+      setIsExporting(true)
+      toast.loading('Preparando exportación...', { id: toastId })
+
+      const { data: questionsData, error } = await supabase
+        .from('questions')
+        .select(`
+          evaluation_id,
+          question_text,
+          order_index,
+          options:question_options(option_text, order_index)
+        `)
+        .in('evaluation_id', targets.map(evaluation => evaluation.id))
+        .order('order_index')
+
+      if (error) throw error
+
+      const payload: ExportableEvaluation[] = targets.map(evaluation => ({
+        title: evaluation.title,
+        courseTitle: evaluation.course.title,
+        questions: (questionsData || [])
+          .filter((question: any) => question.evaluation_id === evaluation.id)
+          .map((question: any) => ({
+            question_text: question.question_text,
+            order_index: question.order_index,
+            options: question.options || []
+          }))
+      }))
+
+      if (format === 'pdf') {
+        exportEvaluationsToPdf(payload, baseName)
+      } else {
+        await exportEvaluationsToExcel(payload, baseName)
+      }
+
+      toast.success('Archivo descargado', { id: toastId })
+    } catch (error) {
+      console.error('Error exporting evaluations:', error)
+      toast.error('Error al exportar evaluaciones', { id: toastId })
+    } finally {
+      setIsExporting(false)
+    }
+  }
+
   const filteredEvaluations = evaluations.filter(evaluation =>
     evaluation.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
     evaluation.course.title.toLowerCase().includes(searchTerm.toLowerCase()) ||
@@ -493,6 +543,27 @@ export default function EvaluationsManagement() {
             onChange={(e) => setSearchTerm(e.target.value)}
             className="pl-10 w-full px-4 py-2 border border-slate-300 rounded-lg focus:ring-2 focus:ring-slate-500 focus:border-slate-500 text-sm md:text-base"
           />
+        </div>
+        <div className="flex flex-wrap items-center justify-end gap-2 mt-3">
+          <span className="text-xs text-slate-500 mr-auto">
+            Exportar {filteredEvaluations.length} evaluación{filteredEvaluations.length !== 1 ? 'es' : ''}
+          </span>
+          <button
+            onClick={() => handleExport(filteredEvaluations, 'pdf', `Evaluaciones_${format(new Date(), 'yyyy-MM-dd')}`)}
+            disabled={isExporting || filteredEvaluations.length === 0}
+            className="inline-flex items-center px-3 py-1.5 border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-lg text-xs md:text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <FileText className="w-4 h-4 mr-1.5" />
+            PDF
+          </button>
+          <button
+            onClick={() => handleExport(filteredEvaluations, 'excel', `Evaluaciones_${format(new Date(), 'yyyy-MM-dd')}`)}
+            disabled={isExporting || filteredEvaluations.length === 0}
+            className="inline-flex items-center px-3 py-1.5 border border-slate-300 hover:bg-slate-50 text-slate-700 rounded-lg text-xs md:text-sm font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+          >
+            <FileSpreadsheet className="w-4 h-4 mr-1.5" />
+            Excel
+          </button>
         </div>
       </div>
 
@@ -581,6 +652,22 @@ export default function EvaluationsManagement() {
                         >
                           <Eye className="w-3.5 h-3.5" />
                           <span className="hidden xl:inline">Preguntas</span>
+                        </button>
+                        <button
+                          onClick={() => handleExport([evaluation], 'pdf', `Evaluacion_${evaluation.title}`)}
+                          disabled={isExporting}
+                          className="flex items-center justify-center px-2 py-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded transition-colors text-xs disabled:opacity-50"
+                          title="Exportar PDF"
+                        >
+                          <FileText className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          onClick={() => handleExport([evaluation], 'excel', `Evaluacion_${evaluation.title}`)}
+                          disabled={isExporting}
+                          className="flex items-center justify-center px-2 py-1.5 text-slate-600 hover:text-slate-900 hover:bg-slate-100 rounded transition-colors text-xs disabled:opacity-50"
+                          title="Exportar Excel"
+                        >
+                          <FileSpreadsheet className="w-3.5 h-3.5" />
                         </button>
                         <button
                           onClick={() => handleEdit(evaluation)}
