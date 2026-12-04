@@ -19,16 +19,18 @@
 
 ## Decisions, constraints & rationale
 
-- Retry model chosen: round-based reattempts. Admins grant a "new round" per participant/evaluation rather than resetting attempts; prior attempts and scores are preserved for audit.
+- Retry model: round-based reattempts. Admins grant a "new round" per participant/evaluation rather than resetting attempts; prior attempts and scores are preserved for audit.
+- New round grants the full initially configured attempt count for that evaluation (confirmed), not a single extra attempt.
+- Round grants can be issued by both global admins and company-level responsible users (confirmed).
 - Only non-approved participants can be re-enabled; approved ones stay locked. Validation happens server-side before accepting new attempts, not just on screen load.
 - Each round authorization records: evaluation, participant, round number, allowed attempts, grant date, granting admin.
-- Action restricted to authorized admin profiles; guards needed against duplicate concurrent round creation.
+- Guards needed against duplicate concurrent round creation.
 - Certificate flow gated on passing status regardless of rounds used.
 - Framework: vite-react (Node.js backend starter).
+- Persistence via connected Supabase database; local storage is not an acceptable fallback — implementation of data-mutating features must be blocked until the DB connection is restored.
 
 ## Open questions & assumptions
 
-- Does a new round grant the full configured attempt count (e.g., another 3) or a single additional attempt? Unresolved.
-- Who can grant reattempts: only global admins or also company-level responsible users? Unresolved.
 - Assumption: multiple rounds per participant are allowed (participant may exhaust round 2 and need another grant).
 - Assumption: evaluations may have differing max attempt counts per round.
+- Pending implementation: the new-round grant feature (for both admin profiles) was deferred until the Supabase connection is re-established; no files or data were modified.
