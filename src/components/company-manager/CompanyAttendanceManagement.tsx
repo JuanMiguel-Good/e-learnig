@@ -21,13 +21,19 @@ interface Course {
 
 interface AttendanceList {
   id: string
+  course_id: string
+  company_id: string
   course_type: string
+  attendance_type?: string
   charla_5_minutos: boolean
   reunion: boolean
   cargo_otro: string | null
   tema: string | null
   instructor_name: string
   fecha: string
+  responsible_name: string
+  responsible_position: string
+  responsible_date?: string
   created_at: string
   course: {
     title: string
@@ -441,15 +447,16 @@ export default function CompanyAttendanceManagement() {
   }
 
   const handleDownload = async (attendance: AttendanceList, format: 'pdf' | 'excel') => {
+    const toastId = format === 'pdf' ? 'pdf-generation' : 'excel-generation'
     try {
-      toast.loading('Generando archivo...')
-
-      const signatures = await getFilteredSignatures(attendance)
+      toast.loading('Generando archivo...', { id: toastId })
 
       if (!user?.company_id) {
-        toast.error('No tienes una empresa asignada')
+        toast.error('No tienes una empresa asignada', { id: toastId })
         return
       }
+
+      const signatures = await getFilteredSignatures(attendance)
 
       const { data: companyData, error: companyError } = await supabase
         .from('companies')
@@ -458,22 +465,43 @@ export default function CompanyAttendanceManagement() {
         .single()
 
       if (companyError || !companyData) {
-        toast.error('Error al cargar datos de la empresa')
+        toast.error('Error al cargar datos de la empresa', { id: toastId })
         return
       }
 
+      const { data: courseData } = await supabase
+        .from('courses')
+        .select('title, hours, instructor:instructors(name, signature_url)')
+        .eq('id', attendance.course_id)
+        .single()
+
+      const { data: responsibleData } = await supabase
+        .from('company_responsibles')
+        .select('signature_url')
+        .eq('nombre', attendance.responsible_name)
+        .eq('company_id', user.company_id)
+        .maybeSingle()
+
+      const course = courseData || attendance.course
+      const dataWithSignatures = {
+        ...attendance,
+        course,
+        company: companyData,
+        signatures,
+        responsible_signature_url: responsibleData?.signature_url || null,
+        instructor_signature_url: (courseData as any)?.instructor?.signature_url || null
+      }
+
       if (format === 'pdf') {
-        await AttendancePDFGenerator.generate(attendance, signatures, companyData)
-        toast.success('PDF generado correctamente')
+        await AttendancePDFGenerator.generatePDF(dataWithSignatures)
+        toast.success('PDF generado correctamente', { id: toastId })
       } else {
-        await ExcelAttendanceExporter.exportAttendance(attendance, signatures, companyData)
-        toast.success('Excel generado correctamente')
+        await ExcelAttendanceExporter.exportAttendanceToExcel(dataWithSignatures)
+        toast.success('Excel generado correctamente', { id: toastId })
       }
     } catch (error) {
       console.error('Error generating file:', error)
-      toast.error('Error al generar archivo')
-    } finally {
-      toast.dismiss()
+      toast.error('Error al generar archivo', { id: toastId })
     }
   }
 
