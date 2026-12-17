@@ -208,6 +208,7 @@ export default function CompanyReportsManagement() {
         { data: allLessonProgress },
         { data: allEvaluations },
         { data: allAttempts },
+        { data: allSignatures },
         { data: allCertificates }
       ] = await Promise.all([
         supabase
@@ -229,9 +230,13 @@ export default function CompanyReportsManagement() {
           .eq('is_active', true),
         supabase
           .from('evaluation_attempts')
-          .select('user_id, evaluation_id, passed, score')
+          .select('id, user_id, evaluation_id, passed, score')
           .in('user_id', participantIds)
           .order('completed_at', { ascending: false }),
+        supabase
+          .from('attendance_signatures')
+          .select('user_id, course_id, evaluation_attempt_id')
+          .in('user_id', participantIds),
         supabase
           .from('certificates')
           .select('user_id, course_id, certificate_url')
@@ -264,6 +269,16 @@ export default function CompanyReportsManagement() {
           attemptsByUserAndEval.set(key, [])
         }
         attemptsByUserAndEval.get(key)!.push(a)
+      })
+
+      const signaturesByUserAndCourse = new Map<string, boolean>()
+      const signaturesByUserAndAttempt = new Map<string, boolean>()
+      allSignatures?.forEach(signature => {
+        if (signature.evaluation_attempt_id) {
+          signaturesByUserAndAttempt.set(`${signature.user_id}-${signature.evaluation_attempt_id}`, true)
+        } else if (signature.course_id) {
+          signaturesByUserAndCourse.set(`${signature.user_id}-${signature.course_id}`, true)
+        }
       })
 
       const certificatesMap = new Map()
@@ -306,8 +321,13 @@ export default function CompanyReportsManagement() {
           }
         })
 
+        const activityType = course.activity_type || 'full_course'
         let evaluationStatus: 'not_started' | 'passed' | 'failed' | 'pending' = 'not_started'
         let evaluationScore: number | null = null
+        let signatureStatus: 'signed' | 'pending' | 'not_required' = 'not_required'
+        if (activityType === 'attendance_only') {
+          signatureStatus = signaturesByUserAndCourse.has(`${assignment.user_id}-${course.id}`) ? 'signed' : 'pending'
+        }
         const evaluation = evaluationsByCourse.get(course.id)
         const attempts = evaluation ? attemptsByUserAndEval.get(`${assignment.user_id}-${evaluation.id}`) || [] : []
 
@@ -318,6 +338,9 @@ export default function CompanyReportsManagement() {
               if (bestAttempt) {
                 evaluationStatus = 'passed'
                 evaluationScore = bestAttempt.score
+                signatureStatus = signaturesByUserAndAttempt.has(`${assignment.user_id}-${bestAttempt.id}`)
+                  ? 'signed'
+                  : 'pending'
               } else {
                 evaluationStatus = 'failed'
                 evaluationScore = attempts[0]?.score || null
@@ -329,22 +352,14 @@ export default function CompanyReportsManagement() {
         }
 
         let progress = 0
-        const activityType = course.activity_type || 'full_course'
 
         if (activityType === 'topic') {
-          if (evaluationStatus === 'passed') {
-            progress = 100
-          } else if (evaluationStatus === 'failed' && attempts.length < (evaluation?.max_attempts || 0)) {
-            progress = 50
-          } else if (evaluationStatus === 'failed') {
-            progress = 0
-          } else {
-            progress = 0
-          }
+          progress = evaluationStatus === 'passed' ? 100 : 0
         } else if (activityType === 'attendance_only') {
-          progress = 0
+          progress = signatureStatus === 'signed' ? 100 : 0
         } else {
           progress = totalLessons > 0 ? Math.round((completedLessons / totalLessons) * 100) : 0
+          if (course.requires_evaluation && evaluationStatus === 'passed') progress = 100
         }
 
         const certificate = certificatesMap.get(`${assignment.user_id}-${course.id}`)
@@ -378,7 +393,7 @@ export default function CompanyReportsManagement() {
           evaluation_score: evaluationScore,
           evaluation_attempts: attempts.length,
           max_attempts: evaluation?.max_attempts || 0,
-          signature_status: 'not_required',
+          signature_status: signatureStatus,
           certificate_status: certificateStatus,
           certificate_url: certificate?.certificate_url || null,
           certificate_date: null,
@@ -405,6 +420,23 @@ export default function CompanyReportsManagement() {
     setHasLoadedData(false)
   }
 
+  const isFullyCompleted = (item: ParticipantCourseProgress): boolean => {
+    if (item.activity_type === 'attendance_only') return item.signature_status === 'signed'
+    return item.progress === 100 && (!item.requires_evaluation || (
+      item.evaluation_status === 'passed' && item.signature_status !== 'pending'
+    ))
+  }
+
+  const hasStarted = (item: ParticipantCourseProgress): boolean => (
+    item.progress > 0 || item.evaluation_attempts > 0 || item.signature_status === 'pending'
+  )
+
+  const getActivityTypeLabel = (activityType: ParticipantCourseProgress['activity_type']): string => {
+    if (activityType === 'full_course') return 'Curso'
+    if (activityType === 'topic') return 'Evaluación'
+    return 'Lista de asistencia'
+  }
+
   const applyFilters = () => {
     let filtered = participantCourses
 
@@ -420,10 +452,10 @@ export default function CompanyReportsManagement() {
     }
 
     if (statusFilter !== 'all') {
-      filtered = filtered.filter(p => {
-        if (statusFilter === 'completed') return p.progress === 100
-        if (statusFilter === 'in_progress') return p.progress > 0 && p.progress < 100
-        if (statusFilter === 'not_started') return p.progress === 0
+      filtered = filtered.filter(item => {
+        if (statusFilter === 'completed') return isFullyCompleted(item)
+        if (statusFilter === 'in_progress') return !isFullyCompleted(item) && hasStarted(item)
+        if (statusFilter === 'not_started') return !isFullyCompleted(item) && !hasStarted(item)
         return true
       })
     }
@@ -492,9 +524,9 @@ export default function CompanyReportsManagement() {
 
   const stats = {
     totalAssignments: participantCourses.length,
-    completed: participantCourses.filter(p => p.progress === 100 && (!p.requires_evaluation || p.evaluation_status === 'passed')).length,
-    inProgress: participantCourses.filter(p => p.progress > 0 && p.progress < 100).length,
-    notStarted: participantCourses.filter(p => p.progress === 0).length,
+    completed: participantCourses.filter(isFullyCompleted).length,
+    inProgress: participantCourses.filter(item => !isFullyCompleted(item) && hasStarted(item)).length,
+    notStarted: participantCourses.filter(item => !isFullyCompleted(item) && !hasStarted(item)).length,
     avgProgress: participantCourses.length > 0
       ? Math.round(participantCourses.reduce((sum, p) => sum + p.progress, 0) / participantCourses.length)
       : 0,
@@ -709,7 +741,7 @@ export default function CompanyReportsManagement() {
                   Curso
                 </th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-slate-500 uppercase">
-                  Progreso
+                  Seguimiento
                 </th>
                 <th className="px-4 py-3 text-left text-xs font-medium text-slate-500 uppercase">
                   Tipo
@@ -762,14 +794,17 @@ export default function CompanyReportsManagement() {
                       </div>
                     </td>
                     <td className="px-4 py-4">
-                      <div className="text-sm text-slate-600">
-                        {item.activity_type === 'full_course' && `Curso (${item.completed_lessons}/${item.total_lessons})`}
-                        {item.activity_type === 'topic' && 'Evaluación'}
-                        {item.activity_type === 'attendance_only' && 'Asistencia'}
-                      </div>
+                      <div className="text-sm font-medium text-slate-600">{getActivityTypeLabel(item.activity_type)}</div>
+                      {item.activity_type === 'full_course' && (
+                        <div className="text-xs text-slate-500 mt-1">{item.completed_lessons}/{item.total_lessons} lecciones</div>
+                      )}
                     </td>
                     <td className="px-4 py-4">
-                      {item.requires_evaluation ? (
+                      {item.activity_type === 'attendance_only' ? (
+                        <span className={`text-xs font-medium ${item.signature_status === 'signed' ? 'text-green-600' : 'text-amber-600'}`}>
+                          {item.signature_status === 'signed' ? 'Firmado' : 'Pendiente de firma'}
+                        </span>
+                      ) : item.requires_evaluation ? (
                         <div>
                           {item.evaluation_status === 'passed' && (
                             <span className="text-xs text-green-600 font-medium">

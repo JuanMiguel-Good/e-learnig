@@ -389,7 +389,7 @@ export default function ReportsManagement() {
         fetchAllPages((from, to) => supabase.from('lesson_progress').select('user_id, lesson_id, completed, completed_at').in('user_id', participantIds).range(from, to)),
         fetchAllPages((from, to) => supabase.from('evaluations').select('id, course_id, max_attempts, is_active').eq('is_active', true).range(from, to)),
         fetchAllPages((from, to) => supabase.from('evaluation_attempts').select('id, user_id, evaluation_id, passed, score, completed_at').in('user_id', participantIds).order('completed_at', { ascending: false }).range(from, to)),
-        fetchAllPages((from, to) => supabase.from('attendance_signatures').select('user_id, evaluation_attempt_id').in('user_id', participantIds).range(from, to)),
+        fetchAllPages((from, to) => supabase.from('attendance_signatures').select('user_id, course_id, evaluation_attempt_id').in('user_id', participantIds).range(from, to)),
         fetchAllPages((from, to) => supabase.from('certificates').select('user_id, course_id, certificate_url, completion_date').in('user_id', participantIds).order('completion_date', { ascending: false }).range(from, to)),
         fetchAllPages((from, to) => supabase.from('courses').select('id, title, requires_evaluation, image_url, activity_type').range(from, to))
       ])
@@ -446,9 +446,12 @@ export default function ReportsManagement() {
       })
 
       const signaturesByUserAndAttempt = new Map<string, boolean>()
+      const signaturesByUserAndCourse = new Map<string, boolean>()
       allSignatures?.forEach(s => {
         if (s.evaluation_attempt_id) {
           signaturesByUserAndAttempt.set(`${s.user_id}-${s.evaluation_attempt_id}`, true)
+        } else if (s.course_id) {
+          signaturesByUserAndCourse.set(`${s.user_id}-${s.course_id}`, true)
         }
       })
 
@@ -539,18 +542,13 @@ export default function ReportsManagement() {
         const activityType = course.activity_type || 'full_course'
         let progress = 0
 
-        if (activityType === 'topic') {
-          if (evaluationStatus === 'passed') {
-            progress = 100
-          } else if (evaluationStatus === 'failed' && evaluationAttempts < maxAttempts) {
-            progress = 50
-          } else if (evaluationStatus === 'failed') {
-            progress = 0
-          } else {
-            progress = 0
-          }
-        } else if (activityType === 'attendance_only') {
-          progress = 0
+        if (activityType === 'attendance_only') {
+          signatureStatus = signaturesByUserAndCourse.has(`${participant.id}-${course.id}`)
+            ? 'signed'
+            : 'pending'
+          progress = signatureStatus === 'signed' ? 100 : 0
+        } else if (activityType === 'topic') {
+          progress = evaluationStatus === 'passed' ? 100 : 0
         } else {
           progress = totalLessons > 0 ? Math.round((completedLessons / totalLessons) * 100) : 0
 
@@ -636,6 +634,35 @@ export default function ReportsManagement() {
   }
 
 
+  const isFullyCompleted = (item: ParticipantCourseProgress): boolean => {
+    if (item.activity_type === 'attendance_only') return item.signature_status === 'signed'
+
+    const evaluationComplete = !item.requires_evaluation || (
+      item.evaluation_status === 'passed' && item.signature_status !== 'pending'
+    )
+
+    return item.progress === 100 && evaluationComplete
+  }
+
+  const hasStarted = (item: ParticipantCourseProgress): boolean => (
+    item.progress > 0 || item.evaluation_attempts > 0 || item.signature_status === 'pending'
+  )
+
+  const getActivityTypeLabel = (activityType: ParticipantCourseProgress['activity_type']): string => {
+    if (activityType === 'full_course') return 'Curso'
+    if (activityType === 'topic') return 'Evaluación'
+    return 'Lista de asistencia'
+  }
+
+  const getFollowUpStatus = (item: ParticipantCourseProgress): string => {
+    if (isFullyCompleted(item)) return 'Completado'
+    if (item.activity_type === 'attendance_only') return 'Pendiente de firma'
+    if (item.evaluation_status === 'failed' && item.evaluation_attempts >= item.max_attempts) return 'Intentos agotados'
+    if (item.evaluation_status === 'pending') return 'Evaluación pendiente'
+    if (hasStarted(item)) return 'En progreso'
+    return 'No iniciado'
+  }
+
   const applyFilters = () => {
     let filtered = [...participantCourses]
 
@@ -652,10 +679,10 @@ export default function ReportsManagement() {
     }
 
     if (statusFilter !== 'all') {
-      filtered = filtered.filter(p => {
-        if (statusFilter === 'completed') return p.progress === 100 && (p.requires_evaluation ? p.evaluation_status === 'passed' : true)
-        if (statusFilter === 'in_progress') return p.progress > 0 && p.progress < 100
-        if (statusFilter === 'not_started') return p.progress === 0
+      filtered = filtered.filter(item => {
+        if (statusFilter === 'completed') return isFullyCompleted(item)
+        if (statusFilter === 'in_progress') return !isFullyCompleted(item) && hasStarted(item)
+        if (statusFilter === 'not_started') return !isFullyCompleted(item) && !hasStarted(item)
         return true
       })
     }
@@ -1185,7 +1212,10 @@ export default function ReportsManagement() {
                           Curso
                         </th>
                         <th className="px-4 py-3 text-center text-xs font-medium text-slate-500 uppercase tracking-wider whitespace-nowrap col-status bg-slate-50">
-                          Progreso
+                          Tipo de actividad
+                        </th>
+                        <th className="px-4 py-3 text-center text-xs font-medium text-slate-500 uppercase tracking-wider whitespace-nowrap col-status bg-slate-50">
+                          Seguimiento
                         </th>
                         <th className="px-4 py-3 text-center text-xs font-medium text-slate-500 uppercase tracking-wider whitespace-nowrap col-status bg-slate-50">
                           Evaluación
@@ -1222,9 +1252,10 @@ export default function ReportsManagement() {
                           <div className="text-sm font-medium text-slate-900">{item.course_title}</div>
                           <div className="text-xs text-slate-500 mt-1">
                             {item.activity_type === 'full_course' && `${item.total_lessons} lecciones • ${item.completed_lessons} completadas`}
-                            {item.activity_type === 'topic' && 'Tipo: Evaluación'}
-                            {item.activity_type === 'attendance_only' && 'Tipo: Solo Asistencia'}
                           </div>
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap text-center">
+                          <span className="text-xs font-medium text-slate-600">{getActivityTypeLabel(item.activity_type)}</span>
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap">
                           <div className="flex flex-col items-center">
@@ -1246,7 +1277,11 @@ export default function ReportsManagement() {
                           </div>
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap text-center">
-                          {item.requires_evaluation ? (
+                          {item.activity_type === 'attendance_only' ? (
+                            <span className={`px-2 py-1 rounded-full text-xs font-medium ${item.signature_status === 'signed' ? 'bg-green-100 text-green-700' : 'bg-amber-100 text-amber-700'}`}>
+                              {item.signature_status === 'signed' ? 'Firmado' : 'Pendiente de firma'}
+                            </span>
+                          ) : item.requires_evaluation ? (
                             <div className="flex flex-col items-center">
                               {getEvaluationStatusBadge(item.evaluation_status)}
                               {item.evaluation_score !== null && (
@@ -1298,19 +1333,15 @@ export default function ReportsManagement() {
                           )}
                         </td>
                         <td className="px-4 py-3 whitespace-nowrap text-center">
-                          {item.progress === 100 && (!item.requires_evaluation || item.evaluation_status === 'passed') ? (
-                            <span className="px-2 py-1 rounded-full text-xs font-medium bg-green-100 text-green-700">
-                              Completado
-                            </span>
-                          ) : item.progress > 0 ? (
-                            <span className="px-2 py-1 rounded-full text-xs font-medium bg-blue-100 text-blue-700">
-                              En progreso
-                            </span>
-                          ) : (
-                            <span className="px-2 py-1 rounded-full text-xs font-medium bg-slate-100 text-slate-700">
-                              No iniciado
-                            </span>
-                          )}
+                          <span className={`px-2 py-1 rounded-full text-xs font-medium ${
+                            isFullyCompleted(item)
+                              ? 'bg-green-100 text-green-700'
+                              : hasStarted(item)
+                              ? 'bg-blue-100 text-blue-700'
+                              : 'bg-slate-100 text-slate-700'
+                          }`}>
+                            {getFollowUpStatus(item)}
+                          </span>
                         </td>
                       </tr>
                     ))}
